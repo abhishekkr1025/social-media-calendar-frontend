@@ -1,9 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
     Table, TableBody, TableCell, TableHead, TableRow,
     Chip, CircularProgress, Dialog, DialogTitle,
     DialogContent, DialogActions, IconButton, Tooltip, Button,
-    Checkbox
+    Checkbox, TextField, InputAdornment
 } from "@mui/material";
 import CloseIcon from "@mui/icons-material/Close";
 import OpenInNewIcon from "@mui/icons-material/OpenInNew";
@@ -16,6 +16,7 @@ import { authFetch } from '../lib/auth';
 import PlayArrowIcon from "@mui/icons-material/PlayArrow";
 import StopIcon from "@mui/icons-material/Stop";
 import EventIcon from "@mui/icons-material/Event";
+import SearchIcon from "@mui/icons-material/Search";
 
 
 const API_URL = "https://prod.panditjee.com/api/wp-posts";
@@ -63,6 +64,7 @@ export default function WPPostsTest() {
     const [rescheduleDate, setRescheduleDate] = useState("");
     const [rescheduleSaving, setRescheduleSaving] = useState(false);
     const [rescheduleError, setRescheduleError] = useState(null);
+    const [searchQuery, setSearchQuery] = useState("");
 
     useEffect(() => {
         authFetch(API_URL)
@@ -97,171 +99,177 @@ export default function WPPostsTest() {
     }
 
     async function triggerPipeline(post) {
-    const isRepublish = post.status === "published";
+        const isRepublish = post.status === "published";
 
-    const confirmMsg = isRepublish
-        ? "This post is already published. Running the pipeline again will create NEW duplicate posts on each WordPress site — it will NOT update the existing translations. Continue?"
-        : "Run the AI pipeline for this post now? It will be translated, tagged, and published within a few seconds.";
+        const confirmMsg = isRepublish
+            ? "This post is already published. Running the pipeline again will create NEW duplicate posts on each WordPress site — it will NOT update the existing translations. Continue?"
+            : "Run the AI pipeline for this post now? It will be translated, tagged, and published within a few seconds.";
 
-    if (!window.confirm(confirmMsg)) return;
+        if (!window.confirm(confirmMsg)) return;
 
-    setTriggeringId(post.id);
-    try {
-        const res = await authFetch(`${API_URL}/trigger/${post.id}`, { method: "PUT" });
-        const data = await res.json().catch(() => ({}));
+        setTriggeringId(post.id);
+        try {
+            const res = await authFetch(`${API_URL}/trigger/${post.id}`, { method: "PUT" });
+            const data = await res.json().catch(() => ({}));
 
-        if (!res.ok) {
-            alert(`Failed to trigger: ${data.error || "unknown error"}`);
-            return;
-        }
+            if (!res.ok) {
+                alert(`Failed to trigger: ${data.error || "unknown error"}`);
+                return;
+            }
 
-        setPosts(prev =>
-            prev.map(p =>
-                p.id === post.id
-                    ? { ...p, status: "scheduled", scheduled_at: new Date().toISOString(), error_message: null }
-                    : p
-            )
-        );
-    } catch (err) {
-        alert("Network error. Please try again.");
-    } finally {
-        setTriggeringId(null);
-    }
-    } 
-
-    async function haltPipeline(post) {
-    const isProcessing = post.status === "processing";
-    const confirmMsg = isProcessing
-        ? "This pipeline is currently running. It will stop after the current site finishes publishing (already-published sites won't be undone). Continue?"
-        : "Cancel this queued pipeline run before it starts?";
-
-    if (!window.confirm(confirmMsg)) return;
-
-    setHaltingId(post.id);
-    try {
-        const res = await authFetch(`${API_URL}/halt/${post.id}`, { method: "PUT" });
-        const data = await res.json().catch(() => ({}));
-
-        if (!res.ok) {
-            alert(`Failed to halt: ${data.error || "unknown error"}`);
-            return;
-        }
-
-        // Only the "not yet claimed" case resolves instantly; reflect that locally.
-        if (!isProcessing) {
             setPosts(prev =>
                 prev.map(p =>
                     p.id === post.id
-                        ? { ...p, status: "failed", error_message: "Cancelled by user before starting" }
+                        ? { ...p, status: "scheduled", scheduled_at: new Date().toISOString(), error_message: null }
                         : p
                 )
             );
+        } catch (err) {
+            alert("Network error. Please try again.");
+        } finally {
+            setTriggeringId(null);
         }
-        alert(data.message);
-    } catch (err) {
-        alert("Network error. Please try again.");
-    } finally {
-        setHaltingId(null);
     }
-}
+
+    async function haltPipeline(post) {
+        const isProcessing = post.status === "processing";
+        const confirmMsg = isProcessing
+            ? "This pipeline is currently running. It will stop after the current site finishes publishing (already-published sites won't be undone). Continue?"
+            : "Cancel this queued pipeline run before it starts?";
+
+        if (!window.confirm(confirmMsg)) return;
+
+        setHaltingId(post.id);
+        try {
+            const res = await authFetch(`${API_URL}/halt/${post.id}`, { method: "PUT" });
+            const data = await res.json().catch(() => ({}));
+
+            if (!res.ok) {
+                alert(`Failed to halt: ${data.error || "unknown error"}`);
+                return;
+            }
+
+            // Only the "not yet claimed" case resolves instantly; reflect that locally.
+            if (!isProcessing) {
+                setPosts(prev =>
+                    prev.map(p =>
+                        p.id === post.id
+                            ? { ...p, status: "failed", error_message: "Cancelled by user before starting" }
+                            : p
+                    )
+                );
+            }
+            alert(data.message);
+        } catch (err) {
+            alert("Network error. Please try again.");
+        } finally {
+            setHaltingId(null);
+        }
+    }
+
+    const filteredPosts = useMemo(() => {
+        const q = searchQuery.trim().toLowerCase();
+        if (!q) return posts;
+        return posts.filter(p => (p.title || "").toLowerCase().includes(q));
+    }, [posts, searchQuery]);
 
 
     async function applyTagsAndSlugToAll() {
-    if (!editTags && !editSlug) {
-        setSaveError("Enter tags or slug to apply to all translations.");
-        return;
+        if (!editTags && !editSlug) {
+            setSaveError("Enter tags or slug to apply to all translations.");
+            return;
+        }
+
+        setApplyingAll(true);
+        setApplyAllResult(null);
+
+        try {
+            const res = await authFetch(
+                `https://prod.panditjee.com/api/wp-posts/translations/apply-all/${selectedPost.id}`,
+                {
+                    method: "PUT",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ tags: editTags, slug: editSlug }),
+                }
+            );
+
+            const data = await res.json();
+
+            if (!res.ok) {
+                setSaveError(data.error || "Failed to apply to all.");
+                return;
+            }
+
+            setApplyAllResult(data.results);
+
+        } catch (err) {
+            setSaveError("Network error. Please try again.");
+        } finally {
+            setApplyingAll(false);
+        }
     }
 
-    setApplyingAll(true);
-    setApplyAllResult(null);
+    function toDatetimeLocalValue(dateStr) {
+        if (!dateStr) return "";
+        const d = new Date(dateStr);
+        const pad = n => String(n).padStart(2, "0");
+        return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    }
 
-    try {
-        const res = await authFetch(
-            `https://prod.panditjee.com/api/wp-posts/translations/apply-all/${selectedPost.id}`,
-            {
+    function openReschedule(post) {
+        setReschedulePost(post);
+        setRescheduleDate(toDatetimeLocalValue(post.scheduled_at));
+        setRescheduleError(null);
+        setRescheduleOpen(true);
+    }
+
+    async function submitReschedule() {
+        if (!rescheduleDate) {
+            setRescheduleError("Pick a date and time.");
+            return;
+        }
+
+        const selected = new Date(rescheduleDate);
+
+        if (selected.getTime() < Date.now() - 60_000) {
+            if (!window.confirm("That time is in the past — the worker will pick this up on its next poll (within ~5s). Continue?")) return;
+        }
+
+        if (reschedulePost.status === "published") {
+            if (!window.confirm("This post is already published. Rescheduling it will create NEW duplicate posts on each WordPress site — it will NOT update the existing translations. Continue?")) return;
+        }
+
+        setRescheduleSaving(true);
+        setRescheduleError(null);
+        try {
+            const res = await authFetch(`${API_URL}/reschedule/${reschedulePost.id}`, {
                 method: "PUT",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ tags: editTags, slug: editSlug }),
+                body: JSON.stringify({
+                    scheduled_at: selected.toISOString().slice(0, 19).replace("T", " "),
+                }),
+            });
+            const data = await res.json().catch(() => ({}));
+
+            if (!res.ok) {
+                setRescheduleError(data.error || "Failed to reschedule.");
+                return;
             }
-        );
 
-        const data = await res.json();
-
-        if (!res.ok) {
-            setSaveError(data.error || "Failed to apply to all.");
-            return;
+            setPosts(prev =>
+                prev.map(p =>
+                    p.id === reschedulePost.id
+                        ? { ...p, scheduled_at: selected.toISOString(), status: "scheduled", error_message: null }
+                        : p
+                )
+            );
+            setRescheduleOpen(false);
+        } catch (err) {
+            setRescheduleError("Network error. Please try again.");
+        } finally {
+            setRescheduleSaving(false);
         }
-
-        setApplyAllResult(data.results);
-
-    } catch (err) {
-        setSaveError("Network error. Please try again.");
-    } finally {
-        setApplyingAll(false);
     }
-}
-
- function toDatetimeLocalValue(dateStr) {
-    if (!dateStr) return "";
-    const d = new Date(dateStr);
-    const pad = n => String(n).padStart(2, "0");
-    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
-
-function openReschedule(post) {
-    setReschedulePost(post);
-    setRescheduleDate(toDatetimeLocalValue(post.scheduled_at));
-    setRescheduleError(null);
-    setRescheduleOpen(true);
-}
-
-async function submitReschedule() {
-    if (!rescheduleDate) {
-        setRescheduleError("Pick a date and time.");
-        return;
-    }
-
-    const selected = new Date(rescheduleDate);
-
-    if (selected.getTime() < Date.now() - 60_000) {
-        if (!window.confirm("That time is in the past — the worker will pick this up on its next poll (within ~5s). Continue?")) return;
-    }
-
-    if (reschedulePost.status === "published") {
-        if (!window.confirm("This post is already published. Rescheduling it will create NEW duplicate posts on each WordPress site — it will NOT update the existing translations. Continue?")) return;
-    }
-
-    setRescheduleSaving(true);
-    setRescheduleError(null);
-    try {
-        const res = await authFetch(`${API_URL}/reschedule/${reschedulePost.id}`, {
-            method: "PUT",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-                scheduled_at: selected.toISOString().slice(0, 19).replace("T", " "),
-            }),
-        });
-        const data = await res.json().catch(() => ({}));
-
-        if (!res.ok) {
-            setRescheduleError(data.error || "Failed to reschedule.");
-            return;
-        }
-
-        setPosts(prev =>
-            prev.map(p =>
-                p.id === reschedulePost.id
-                    ? { ...p, scheduled_at: selected.toISOString(), status: "scheduled", error_message: null }
-                    : p
-            )
-        );
-        setRescheduleOpen(false);
-    } catch (err) {
-        setRescheduleError("Network error. Please try again.");
-    } finally {
-        setRescheduleSaving(false);
-    }
-}
 
     function openPreview(translation) {
         setPreviewTranslation(translation);
@@ -272,14 +280,14 @@ async function submitReschedule() {
     }
 
     function startEditing() {
-    setEditTitle(previewTranslation.title || "");
-    setEditContent(previewTranslation.content || "");
-    setEditSlug(previewTranslation.slug || "");
-    setEditTags(previewTranslation.tags || "");
-    setIsEditing(true);
-    setSaveError(null);
-    setSaveSuccess(false);
-}
+        setEditTitle(previewTranslation.title || "");
+        setEditContent(previewTranslation.content || "");
+        setEditSlug(previewTranslation.slug || "");
+        setEditTags(previewTranslation.tags || "");
+        setIsEditing(true);
+        setSaveError(null);
+        setSaveSuccess(false);
+    }
 
     function cancelEditing() {
         setIsEditing(false);
@@ -360,44 +368,44 @@ async function submitReschedule() {
     }
 
     async function deleteTranslation(translationId, language) {
-    if (!window.confirm(`Delete the ${language} translation from WordPress? This cannot be undone.`)) return;
+        if (!window.confirm(`Delete the ${language} translation from WordPress? This cannot be undone.`)) return;
 
-    setDeletingId(translationId);
-    try {
-        const res = await authFetch(
-            `https://prod.panditjee.com/api/wp-posts/translations/${translationId}`,
-            { method: "DELETE" }
-        );
+        setDeletingId(translationId);
+        try {
+            const res = await authFetch(
+                `https://prod.panditjee.com/api/wp-posts/translations/${translationId}`,
+                { method: "DELETE" }
+            );
 
-        const data = await res.json();
+            const data = await res.json();
 
-        if (!res.ok) {
-            alert(`Failed: ${data.error}`);
-            return;
-        }
-
-        // Remove from local state; if that was the last translation for this post,
-        // delete the wp-posts entry too and close the translations modal.
-        setTranslations(prev => {
-            const updated = prev.filter(t => t.id !== translationId);
-            if (updated.length === 0 && selectedPost) {
-                deletePostEntry(selectedPost.id);
-                setModalOpen(false);
+            if (!res.ok) {
+                alert(`Failed: ${data.error}`);
+                return;
             }
-            return updated;
-        });
 
-        // Close preview if it was open for this translation
-        if (previewTranslation?.id === translationId) {
-            setPreviewOpen(false);
+            // Remove from local state; if that was the last translation for this post,
+            // delete the wp-posts entry too and close the translations modal.
+            setTranslations(prev => {
+                const updated = prev.filter(t => t.id !== translationId);
+                if (updated.length === 0 && selectedPost) {
+                    deletePostEntry(selectedPost.id);
+                    setModalOpen(false);
+                }
+                return updated;
+            });
+
+            // Close preview if it was open for this translation
+            if (previewTranslation?.id === translationId) {
+                setPreviewOpen(false);
+            }
+
+        } catch (err) {
+            alert("Network error. Please try again.");
+        } finally {
+            setDeletingId(null);
         }
-
-    } catch (err) {
-        alert("Network error. Please try again.");
-    } finally {
-        setDeletingId(null);
     }
-}
 
     // ── Bulk delete modal (opened from the main posts row) ──
     async function openBulkDelete(post) {
@@ -501,6 +509,33 @@ async function submitReschedule() {
                 <p className="text-sm text-gray-500">All scheduled & published WordPress posts</p>
             </div>
 
+            <div className="flex items-center justify-between gap-4">
+                <TextField
+                    size="small"
+                    placeholder="Search by title..."
+                    value={searchQuery}
+                    onChange={e => setSearchQuery(e.target.value)}
+                    sx={{ width: 320 }}
+                    InputProps={{
+                        startAdornment: (
+                            <InputAdornment position="start">
+                                <SearchIcon fontSize="small" />
+                            </InputAdornment>
+                        ),
+                        endAdornment: searchQuery ? (
+                            <InputAdornment position="end">
+                                <IconButton size="small" onClick={() => setSearchQuery("")}>
+                                    <CloseIcon fontSize="small" />
+                                </IconButton>
+                            </InputAdornment>
+                        ) : null,
+                    }}
+                />
+                <span className="text-sm text-gray-500">
+                    {filteredPosts.length} of {posts.length} posts
+                </span>
+            </div>
+
             {/* ===== Main Posts Table ===== */}
             <div className="overflow-auto rounded-lg border">
                 <Table stickyHeader>
@@ -517,7 +552,16 @@ async function submitReschedule() {
                         </TableRow>
                     </TableHead>
                     <TableBody>
-                        {posts.map(post => (
+                        {filteredPosts.length === 0 && (
+                            <TableRow>
+                                <TableCell colSpan={8} align="center" sx={{ py: 6, color: "text.secondary" }}>
+                                    {searchQuery
+                                        ? `No posts found matching "${searchQuery}"`
+                                        : "No posts found"}
+                                </TableCell>
+                            </TableRow>
+                        )}
+                        {filteredPosts.map(post => (
                             <TableRow key={post.id} hover>
                                 <TableCell sx={{ maxWidth: 280 }}>
                                     <span className="block truncate">{post.title}</span>
@@ -551,7 +595,7 @@ async function submitReschedule() {
                                                 className="flex items-center gap-1 text-purple-600 text-sm hover:underline"
                                             >
                                                 <TranslateIcon fontSize="small" />
-                                               
+
                                             </button>
                                         </Tooltip>
                                         <Tooltip title="Delete translated articles">
@@ -589,7 +633,7 @@ async function submitReschedule() {
                                                 </span>
                                             </Tooltip>
                                         )}
-                                       
+
                                     </div>
                                 </TableCell>
                             </TableRow>
@@ -672,8 +716,8 @@ async function submitReschedule() {
                                                     <span className="text-gray-400 text-sm">—</span>
                                                 )}
                                                 {t.external_post_id && t.site_url && (
-                                                    
-                                                       <a href={`${t.site_url}${t.site_path || ""}/wp-admin/post.php?post=${t.external_post_id}&action=edit`}
+
+                                                    <a href={`${t.site_url}${t.site_path || ""}/wp-admin/post.php?post=${t.external_post_id}&action=edit`}
                                                         target="_blank" rel="noreferrer"
                                                         className="flex items-center gap-1 text-orange-500 text-sm hover:underline"
                                                     >
@@ -857,8 +901,8 @@ async function submitReschedule() {
                         </div>
                         <div className="flex items-center gap-2">
                             {!isEditing && previewTranslation?.wp_url && (
-                                
-                                 <a   href={previewTranslation.wp_url}
+
+                                <a href={previewTranslation.wp_url}
                                     target="_blank"
                                     rel="noreferrer"
                                     className="flex items-center gap-1 text-blue-600 text-sm hover:underline"
@@ -996,7 +1040,7 @@ async function submitReschedule() {
                                     </div>
 
                                     {/* Tags */}
-                                  
+
                                     <div>
                                         <label className="text-xs font-semibold text-gray-500 uppercase mb-1 block">
                                             Tags <span className="text-gray-400 font-normal normal-case">(optional — comma separated)</span>
