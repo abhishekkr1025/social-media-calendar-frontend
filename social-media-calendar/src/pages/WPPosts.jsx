@@ -17,6 +17,8 @@ import PlayArrowIcon from "@mui/icons-material/PlayArrow";
 import StopIcon from "@mui/icons-material/Stop";
 import EventIcon from "@mui/icons-material/Event";
 import SearchIcon from "@mui/icons-material/Search";
+import VisibilityIcon from "@mui/icons-material/Visibility";
+import VisibilityOffIcon from "@mui/icons-material/VisibilityOff";
 
 
 const API_URL = "https://prod.panditjee.com/api/wp-posts";
@@ -65,6 +67,33 @@ export default function WPPostsTest() {
     const [rescheduleSaving, setRescheduleSaving] = useState(false);
     const [rescheduleError, setRescheduleError] = useState(null);
     const [searchQuery, setSearchQuery] = useState("");
+    const [todayStats, setTodayStats] = useState({
+        loading: false,
+        byClient: [],
+        byCategory: [],
+    });
+
+    const [showTodayStats, setShowTodayStats] = useState(() => {
+        try {
+            return localStorage.getItem("wpPostsShowTodayStats") !== "false";
+        } catch {
+            return true;
+        }
+    });
+
+    function toggleTodayStats() {
+        setShowTodayStats(prev => {
+            const next = !prev;
+            try {
+                localStorage.setItem("wpPostsShowTodayStats", String(next));
+            } catch {
+                // ignore storage errors
+            }
+            return next;
+        });
+    }
+
+
 
     useEffect(() => {
         authFetch(API_URL)
@@ -172,6 +201,106 @@ export default function WPPostsTest() {
         if (!q) return posts;
         return posts.filter(p => (p.title || "").toLowerCase().includes(q));
     }, [posts, searchQuery]);
+
+    // Published posts for today (articles)
+    const todayPosts = useMemo(
+        () => posts.filter(p => p.status === "published" && isToday(p.scheduled_at || p.created_at)),
+        [posts]
+    );
+
+    // Only re-run when the set of today's posts actually changes
+    const todayPostsKey = todayPosts.map(p => p.id).join(",");
+
+    useEffect(() => {
+        let cancelled = false;
+
+        async function loadTodayStats() {
+            // Don't fetch anything while the summary is hidden
+            if (!showTodayStats) return;
+
+            if (todayPosts.length === 0) {
+                setTodayStats({ loading: false, byClient: [], byCategory: [] });
+                return;
+            }
+
+            setTodayStats(prev => ({ ...prev, loading: true }));
+
+            // Fetch translations (= websites) for each of today's posts
+            const results = await Promise.all(
+                todayPosts.map(async post => {
+                    try {
+                        const res = await authFetch(`${API_URL}/${post.id}/translations`);
+                        const data = await res.json();
+                        return { post, translations: Array.isArray(data) ? data : [] };
+                    } catch {
+                        return { post, translations: [] };
+                    }
+                })
+            );
+
+            if (cancelled) return;
+
+            // ▼▼▼ YOUR PASTED BLOCK STARTS HERE ▼▼▼
+            const clientMap = {};
+            const categoryMap = {};
+
+            results.forEach(({ post, translations }) => {
+                const clientKey = post.client_id;
+                const clientName = post.client_name || `#${post.client_id}`;
+                const cat = post.master_category_name || "Uncategorized";
+
+                // ── Client: articles + unique websites + categories ──
+                if (!clientMap[clientKey]) {
+                    clientMap[clientKey] = {
+                        name: clientName,
+                        articles: 0,
+                        sites: new Set(),
+                        categories: {},
+                    };
+                }
+                clientMap[clientKey].articles += 1;
+                clientMap[clientKey].categories[cat] = (clientMap[clientKey].categories[cat] || 0) + 1;
+                translations
+                    .filter(t => t.status === "published")
+                    .forEach(t => clientMap[clientKey].sites.add(`${t.site_url}${t.site_path || ""}`));
+
+                // ── Category: articles + clients ──
+                if (!categoryMap[cat]) {
+                    categoryMap[cat] = { articles: 0, clients: {} };
+                }
+                categoryMap[cat].articles += 1;
+                categoryMap[cat].clients[clientName] = (categoryMap[cat].clients[clientName] || 0) + 1;
+            });
+
+            setTodayStats({
+                loading: false,
+                byClient: Object.values(clientMap)
+                    .map(c => ({
+                        name: c.name,
+                        articles: c.articles,
+                        websites: c.sites.size,
+                        categories: Object.entries(c.categories)
+                            .map(([name, articles]) => ({ name, articles }))
+                            .sort((a, b) => b.articles - a.articles),
+                    }))
+                    .sort((a, b) => b.websites - a.websites),
+                byCategory: Object.entries(categoryMap)
+                    .map(([name, c]) => ({
+                        name,
+                        articles: c.articles,
+                        clients: Object.entries(c.clients)
+                            .map(([clientName, articles]) => ({ name: clientName, articles }))
+                            .sort((a, b) => b.articles - a.articles),
+                    }))
+                    .sort((a, b) => b.articles - a.articles),
+            });
+            // ▲▲▲ YOUR PASTED BLOCK ENDS HERE ▲▲▲
+        }
+
+        loadTodayStats();
+        return () => { cancelled = true; };
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [todayPostsKey, showTodayStats]);
 
 
     async function applyTagsAndSlugToAll() {
@@ -507,6 +636,126 @@ export default function WPPostsTest() {
             <div>
                 <h2 className="text-2xl font-semibold">WordPress Posts</h2>
                 <p className="text-sm text-gray-500">All scheduled & published WordPress posts</p>
+            </div>
+
+            {/* ===== Today's Summary ===== */}
+            {/* ===== Today's Summary ===== */}
+            {/* ===== Today's Summary ===== */}
+            <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                    <h3 className="text-sm font-semibold text-gray-700">Today's summary</h3>
+                    <Button
+                        size="small"
+                        onClick={toggleTodayStats}
+                        startIcon={
+                            showTodayStats
+                                ? <VisibilityOffIcon fontSize="small" />
+                                : <VisibilityIcon fontSize="small" />
+                        }
+                    >
+                        {showTodayStats ? "Hide" : "Show"}
+                    </Button>
+                </div>
+
+                {showTodayStats && (
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                        {/* Websites + categories per client */}
+                        <div className="rounded-lg border p-4">
+                            <div className="flex items-center justify-between mb-2">
+                                <h3 className="text-sm font-semibold">Posted today — by client</h3>
+                                {todayStats.loading && <CircularProgress size={14} />}
+                            </div>
+                            {todayStats.byClient.length === 0 ? (
+                                <p className="text-sm text-gray-400">Nothing posted today.</p>
+                            ) : (
+                                <Table size="small">
+                                    <TableHead>
+                                        <TableRow>
+                                            <TableCell><b>Client</b></TableCell>
+                                            <TableCell align="right"><b>Articles</b></TableCell>
+                                            <TableCell align="right"><b>Websites</b></TableCell>
+                                            <TableCell><b>Categories</b></TableCell>
+                                        </TableRow>
+                                    </TableHead>
+                                    <TableBody>
+                                        {todayStats.byClient.map(c => (
+                                            <TableRow key={c.name}>
+                                                <TableCell>{c.name}</TableCell>
+                                                <TableCell align="right">{c.articles}</TableCell>
+                                                <TableCell align="right">
+                                                    <Chip
+                                                        label={c.websites}
+                                                        size="small"
+                                                        color="success"
+                                                        variant="outlined"
+                                                    />
+                                                </TableCell>
+                                                <TableCell>
+                                                    <div className="flex flex-wrap gap-1">
+                                                        {(c.categories || []).map(cat => (
+                                                            <Chip
+                                                                key={cat.name}
+                                                                label={`${cat.name} · ${cat.articles}`}
+                                                                size="small"
+                                                                color="primary"
+                                                                variant="outlined"
+                                                            />
+                                                        ))}
+                                                    </div>
+                                                </TableCell>
+                                            </TableRow>
+                                        ))}
+                                    </TableBody>
+                                </Table>
+                            )}
+                        </div>
+
+                        {/* Articles per category, with clients */}
+                        <div className="rounded-lg border p-4">
+                            <h3 className="text-sm font-semibold mb-2">Posted today — by category</h3>
+                            {todayStats.byCategory.length === 0 ? (
+                                <p className="text-sm text-gray-400">Nothing posted today.</p>
+                            ) : (
+                                <Table size="small">
+                                    <TableHead>
+                                        <TableRow>
+                                            <TableCell><b>Category</b></TableCell>
+                                            <TableCell align="right"><b>Articles</b></TableCell>
+                                            <TableCell><b>Clients</b></TableCell>
+                                        </TableRow>
+                                    </TableHead>
+                                    <TableBody>
+                                        {todayStats.byCategory.map(c => (
+                                            <TableRow key={c.name}>
+                                                <TableCell>{c.name}</TableCell>
+                                                <TableCell align="right">
+                                                    <Chip
+                                                        label={c.articles}
+                                                        size="small"
+                                                        color="primary"
+                                                        variant="outlined"
+                                                    />
+                                                </TableCell>
+                                                <TableCell>
+                                                    <div className="flex flex-wrap gap-1">
+                                                        {(c.clients || []).map(cl => (
+                                                            <Chip
+                                                                key={cl.name}
+                                                                label={`${cl.name} · ${cl.articles}`}
+                                                                size="small"
+                                                                variant="outlined"
+                                                            />
+                                                        ))}
+                                                    </div>
+                                                </TableCell>
+                                            </TableRow>
+                                        ))}
+                                    </TableBody>
+                                </Table>
+                            )}
+                        </div>
+                    </div>
+                )}
             </div>
 
             <div className="flex items-center justify-between gap-4">
@@ -1237,4 +1486,15 @@ function StatusBadge({ status }) {
 function formatDate(dateStr) {
     if (!dateStr) return "-";
     return new Date(dateStr).toLocaleString();
+}
+
+function isToday(dateStr) {
+    if (!dateStr) return false;
+    const d = new Date(dateStr);
+    const now = new Date();
+    return (
+        d.getFullYear() === now.getFullYear() &&
+        d.getMonth() === now.getMonth() &&
+        d.getDate() === now.getDate()
+    );
 }
