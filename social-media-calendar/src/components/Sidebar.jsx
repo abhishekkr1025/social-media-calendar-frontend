@@ -15,7 +15,7 @@ const NAV_ITEMS = [
   { icon: PeopleIcon,     label: "Clients",           path: "/clients",   mui: true },
   { icon: ArticleIcon,    label: "Bulk Import",   path: "/bulk-import",  mui: true },
   { icon: ArticleIcon,    label: "Bulk Import MD",   path: "/bulk-import-md",  mui: true },
-  { icon: ArticleIcon,    label: "Skill Runner",   path: "/claude-skills",  mui: true },
+  { icon: ArticleIcon,    label: "Skill Runner",   path: "/article-generator",  mui: true },
 ];
 
 export default function Sidebar({ collapsed }) {
