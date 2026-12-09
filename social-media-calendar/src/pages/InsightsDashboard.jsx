@@ -49,12 +49,16 @@ export default function InsightsDashboard() {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    authFetch(`${BASE_URL}/api/dashboard/stats`)
-      .then(r => r.json())
-      .then(setStats)
-      .catch(() => {})
-      .finally(() => setLoading(false));
-  }, []);
+    (async () => {
+        try {
+            const res = await authFetch(`${API_BASE}/api/dashboard/stats`);
+            if (!res.ok) throw new Error(`Stats failed (${res.status})`);
+            setStats(await res.json());
+        } catch (err) {
+            toast.error(err.message);
+        }
+    })();
+}, []);
 
   if (loading) return (
     <div style={sc.loadingWrap}>
