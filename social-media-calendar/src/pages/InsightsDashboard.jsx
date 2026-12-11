@@ -52,7 +52,7 @@ export default function InsightsDashboard() {
   useEffect(() => {
     (async () => {
         try {
-            const res = await authFetch(`${API_BASE}/api/dashboard/stats`);
+            const res = await authFetch(`${BASE_URL}/api/dashboard/stats`);
             if (!res.ok) throw new Error(`Stats failed (${res.status})`);
             setStats(await res.json());
         } catch (err) {
